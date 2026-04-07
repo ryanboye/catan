@@ -45,6 +45,14 @@ header h1 {
   color: #fff;
   min-width: 36px;
   text-align: center;
+  transition: box-shadow 0.3s ease;
+}
+.dice.pulse {
+  animation: dicePulse 0.6s ease-out;
+}
+@keyframes dicePulse {
+  0% { box-shadow: 0 0 8px 2px rgba(218,165,32,0.8); }
+  100% { box-shadow: none; }
 }
 .main {
   display: flex;
@@ -104,6 +112,15 @@ canvas {
   padding: 10px;
   margin-bottom: 8px;
   border-left: 3px solid;
+  transition: box-shadow 0.3s ease, border-color 0.3s ease;
+}
+.player-card.current-player {
+  box-shadow: 0 0 10px 2px rgba(218,165,32,0.3);
+  animation: currentGlow 2s ease-in-out infinite;
+}
+@keyframes currentGlow {
+  0%, 100% { box-shadow: 0 0 8px 1px rgba(218,165,32,0.2); }
+  50% { box-shadow: 0 0 14px 3px rgba(218,165,32,0.45); }
 }
 .player-name {
   font-weight: 700;
@@ -127,21 +144,44 @@ canvas {
   padding: 2px 5px;
   border-radius: 4px;
   font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.res-icon {
+  font-size: 12px;
+  line-height: 1;
 }
 .player-buildings {
   font-size: 11px;
   color: #999;
   margin-top: 4px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.building-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.building-icon {
+  font-size: 11px;
+  line-height: 1;
 }
 .log-entry {
   font-size: 11px;
-  padding: 2px 0;
+  padding: 3px 0;
   color: #aaa;
   border-bottom: 1px solid #1a1a24;
+  line-height: 1.4;
 }
 .log-entry .turn-num {
   color: #666;
   font-size: 10px;
+}
+.log-entry .log-player {
+  font-weight: 600;
 }
 .lb-row {
   display: flex;
@@ -180,14 +220,32 @@ canvas {
 .res-brick { background: #4a1a1a; color: #f87171; }
 .res-sheep { background: #1a4a2a; color: #86efac; }
 .res-wheat { background: #4a3a0a; color: #fbbf24; }
-.res-ore { background: #2a2a2a; color: #d4d4d4; }
+.res-ore { background: #2a2a3a; color: #b0b8d0; }
 
 .longest-road { color: #DAA520; font-size: 10px; font-weight: 700; }
+.current-turn-label {
+  font-size: 10px;
+  color: #DAA520;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 2px;
+}
 
 @media (max-width: 768px) {
   .main { flex-direction: column; }
   .sidebar { width: 100%; border-left: none; border-top: 1px solid #222; max-height: 40vh; }
   .board-panel { min-height: 50vh; }
+  .tab-bar button { font-size: 13px; padding: 10px 4px; }
+  .player-card { padding: 8px; }
+  .res-badge { font-size: 12px; padding: 3px 6px; }
+  .player-buildings { font-size: 12px; }
+  header h1 { font-size: 15px; }
+}
+@media (max-width: 480px) {
+  header { padding: 6px 10px; }
+  header h1 { font-size: 14px; }
+  .sidebar { max-height: 45vh; }
+  .tab-bar button { font-size: 12px; padding: 10px 2px; }
 }
 </style>
 </head>
@@ -225,15 +283,23 @@ var ctx = canvas.getContext("2d");
 var gameState = null;
 var ws = null;
 var leaderboard = null;
+var lastDiceRoll = null;
 
 var RESOURCE_COLORS = {
-  wood: "#228B22", brick: "#B22222", sheep: "#90EE90",
-  wheat: "#DAA520", ore: "#808080", desert: "#D2B48C"
+  wood: "#2d8a4e", brick: "#c45a3c", sheep: "#7ecf8a",
+  wheat: "#e8b830", ore: "#7088a0", desert: "#d4b87a"
 };
 var RESOURCE_FILL = {
-  wood: "#1a5e1a", brick: "#8B2222", sheep: "#5eaa5e",
-  wheat: "#aa8520", ore: "#555555", desert: "#c4a882"
+  wood: "#1b5e30", brick: "#a03a25", sheep: "#4aad5e",
+  wheat: "#b89020", ore: "#4a5a6e", desert: "#c4a868"
 };
+var RESOURCE_GRADIENT_INNER = {
+  wood: "#2a7a42", brick: "#d06848", sheep: "#6cc580",
+  wheat: "#e8c040", ore: "#7a8ea8", desert: "#dcc890"
+};
+
+// Probability dots: number -> dot count (based on ways to roll that number)
+var PROB_DOTS = { 2:1, 3:2, 4:3, 5:4, 6:5, 8:5, 9:4, 10:3, 11:2, 12:1 };
 
 // Hex rendering size
 var HEX_SIZE = 50;
@@ -245,7 +311,11 @@ function hexToPixel(q, r) {
   return { x: x, y: y };
 }
 
-function drawHex(cx, cy, size, fillColor, strokeColor) {
+function drawHex(cx, cy, size, resource, isRobber) {
+  var fill = RESOURCE_FILL[resource] || "#333";
+  var stroke = RESOURCE_COLORS[resource] || "#555";
+  var innerColor = RESOURCE_GRADIENT_INNER[resource] || fill;
+
   ctx.beginPath();
   for (var i = 0; i < 6; i++) {
     var angle = Math.PI / 180 * (60 * i + 30);
@@ -255,11 +325,157 @@ function drawHex(cx, cy, size, fillColor, strokeColor) {
     else ctx.lineTo(x, y);
   }
   ctx.closePath();
-  ctx.fillStyle = fillColor;
+
+  // Radial gradient for depth
+  var grad = ctx.createRadialGradient(cx - size * 0.15, cy - size * 0.15, size * 0.1, cx, cy, size * 0.95);
+  grad.addColorStop(0, innerColor);
+  grad.addColorStop(1, fill);
+  ctx.fillStyle = grad;
   ctx.fill();
-  ctx.strokeStyle = strokeColor || "#333";
+
+  // Robber darkening overlay
+  if (isRobber) {
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fill();
+    stroke = "#ff3333";
+  }
+
+  ctx.strokeStyle = stroke;
   ctx.lineWidth = 1.5;
   ctx.stroke();
+}
+
+function drawSettlement(x, y, color, size) {
+  var s = size || HEX_SIZE * 0.16;
+  var bodyH = s * 0.7;
+  var roofH = s * 0.8;
+
+  ctx.save();
+  // Drop shadow
+  ctx.shadowColor = "rgba(0,0,0,0.5)";
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetX = 1;
+  ctx.shadowOffsetY = 2;
+
+  ctx.beginPath();
+  // Square body
+  ctx.rect(x - s, y - bodyH * 0.3, s * 2, bodyH);
+  ctx.fillStyle = color;
+  ctx.fill();
+  // Triangle roof
+  ctx.beginPath();
+  ctx.moveTo(x - s * 1.2, y - bodyH * 0.3);
+  ctx.lineTo(x, y - bodyH * 0.3 - roofH);
+  ctx.lineTo(x + s * 1.2, y - bodyH * 0.3);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+
+  ctx.shadowColor = "transparent";
+  // White outline
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(x - s * 1.2, y - bodyH * 0.3);
+  ctx.lineTo(x, y - bodyH * 0.3 - roofH);
+  ctx.lineTo(x + s * 1.2, y - bodyH * 0.3);
+  ctx.lineTo(x + s, y - bodyH * 0.3);
+  ctx.lineTo(x + s, y - bodyH * 0.3 + bodyH);
+  ctx.lineTo(x - s, y - bodyH * 0.3 + bodyH);
+  ctx.lineTo(x - s, y - bodyH * 0.3);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCity(x, y, color, size) {
+  var s = size || HEX_SIZE * 0.18;
+  var bodyW = s * 2.2;
+  var bodyH = s * 1.2;
+  var towerW = s * 0.8;
+  var towerH = s * 1.6;
+
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.5)";
+  ctx.shadowBlur = 5;
+  ctx.shadowOffsetX = 1;
+  ctx.shadowOffsetY = 2;
+
+  ctx.fillStyle = color;
+  // Main building body
+  ctx.fillRect(x - bodyW / 2, y - bodyH * 0.4, bodyW, bodyH);
+  // Tower on left
+  ctx.fillRect(x - bodyW / 2, y - bodyH * 0.4 - towerH + bodyH, towerW, towerH);
+  // Tower battlement
+  ctx.fillRect(x - bodyW / 2 - 2, y - bodyH * 0.4 - towerH + bodyH - 3, towerW + 4, 3);
+
+  ctx.shadowColor = "transparent";
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 1.2;
+  // Outline main body
+  ctx.strokeRect(x - bodyW / 2, y - bodyH * 0.4, bodyW, bodyH);
+  // Outline tower
+  ctx.strokeRect(x - bodyW / 2, y - bodyH * 0.4 - towerH + bodyH, towerW, towerH);
+  ctx.strokeRect(x - bodyW / 2 - 2, y - bodyH * 0.4 - towerH + bodyH - 3, towerW + 4, 3);
+  ctx.restore();
+}
+
+function drawRobber(cx, cy, size) {
+  var s = size * 0.32;
+  ctx.save();
+  ctx.fillStyle = "#111";
+  ctx.strokeStyle = "#444";
+  ctx.lineWidth = 1.5;
+
+  // Head
+  ctx.beginPath();
+  ctx.arc(cx, cy - s * 1.4, s * 0.38, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Body (trapezoid)
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.3, cy - s * 0.95);
+  ctx.lineTo(cx + s * 0.3, cy - s * 0.95);
+  ctx.lineTo(cx + s * 0.5, cy + s * 0.3);
+  ctx.lineTo(cx - s * 0.5, cy + s * 0.3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Hat brim
+  ctx.beginPath();
+  ctx.ellipse(cx, cy - s * 1.7, s * 0.5, s * 0.12, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Hat top
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.28, cy - s * 1.7);
+  ctx.lineTo(cx - s * 0.18, cy - s * 2.3);
+  ctx.lineTo(cx + s * 0.18, cy - s * 2.3);
+  ctx.lineTo(cx + s * 0.28, cy - s * 1.7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawProbDots(cx, cy, number, radius) {
+  var dots = PROB_DOTS[number] || 0;
+  if (dots === 0) return;
+  var dotR = Math.max(1.2, radius * 0.08);
+  var spacing = dotR * 3;
+  var startX = cx - (dots - 1) * spacing / 2;
+  var dotY = cy + radius * 0.6;
+
+  ctx.fillStyle = (number === 6 || number === 8) ? "#c00" : "#555";
+  for (var i = 0; i < dots; i++) {
+    ctx.beginPath();
+    ctx.arc(startX + i * spacing, dotY, dotR, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 function drawBoard() {
@@ -271,8 +487,7 @@ function drawBoard() {
   var h = panel.clientHeight;
 
   // Calculate hex size to fit board
-  // Board spans roughly from q=-2..2, r=-2..2 in axial coords
-  var maxSpan = 5 * SQRT3 * 1.2; // approximate board width in hex units
+  var maxSpan = 5 * SQRT3 * 1.2;
   HEX_SIZE = Math.min(w / (maxSpan + 1), h / (maxSpan + 1)) * 0.85;
   if (HEX_SIZE < 20) HEX_SIZE = 20;
   if (HEX_SIZE > 70) HEX_SIZE = 70;
@@ -300,45 +515,41 @@ function drawBoard() {
     var cx = pos.x + offsetX;
     var cy = pos.y + offsetY;
 
-    var fill = RESOURCE_FILL[hex.resource] || "#333";
-    var stroke = RESOURCE_COLORS[hex.resource] || "#555";
-
-    // Robber hex highlight
-    if (i === gameState.robberHex) {
-      stroke = "#ff0000";
-    }
-
-    drawHex(cx, cy, HEX_SIZE * 0.95, fill, stroke);
+    var isRobber = (i === gameState.robberHex);
+    drawHex(cx, cy, HEX_SIZE * 0.95, hex.resource, isRobber);
 
     // Draw number token
     if (hex.number > 0) {
+      var tokenR = HEX_SIZE * 0.28;
       ctx.beginPath();
-      ctx.arc(cx, cy, HEX_SIZE * 0.28, 0, Math.PI * 2);
+      ctx.arc(cx, cy, tokenR, 0, Math.PI * 2);
       ctx.fillStyle = "#f5f0dc";
       ctx.fill();
-      ctx.strokeStyle = "#666";
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = (hex.number === 6 || hex.number === 8) ? "#c00" : "#888";
+      ctx.lineWidth = (hex.number === 6 || hex.number === 8) ? 1.5 : 1;
       ctx.stroke();
 
-      ctx.fillStyle = (hex.number === 6 || hex.number === 8) ? "#c00" : "#222";
-      ctx.font = "bold " + Math.round(HEX_SIZE * 0.22) + "px sans-serif";
+      var isHot = (hex.number === 6 || hex.number === 8);
+      ctx.fillStyle = isHot ? "#b00" : "#222";
+      var fontSize = isHot ? HEX_SIZE * 0.26 : HEX_SIZE * 0.22;
+      ctx.font = "bold " + Math.round(fontSize) + "px sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(hex.number, cx, cy);
+      ctx.fillText(hex.number, cx, cy - tokenR * 0.1);
+
+      // Probability dots
+      drawProbDots(cx, cy - tokenR * 0.1, hex.number, tokenR);
     }
 
     // Draw resource label
-    ctx.fillStyle = "#fff";
-    ctx.font = Math.round(HEX_SIZE * 0.15) + "px sans-serif";
+    ctx.fillStyle = "rgba(255,255,255,0.65)";
+    ctx.font = Math.round(HEX_SIZE * 0.14) + "px sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(hex.resource === "desert" ? "DESERT" : hex.resource.toUpperCase(), cx, cy + HEX_SIZE * 0.52);
+    ctx.fillText(hex.resource === "desert" ? "DESERT" : hex.resource.toUpperCase(), cx, cy + HEX_SIZE * 0.55);
 
-    // Draw robber
-    if (i === gameState.robberHex) {
-      ctx.fillStyle = "#000";
-      ctx.font = Math.round(HEX_SIZE * 0.35) + "px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("R", cx, cy - HEX_SIZE * 0.35);
+    // Draw robber figure
+    if (isRobber) {
+      drawRobber(cx, cy, HEX_SIZE);
     }
   }
 
@@ -357,11 +568,24 @@ function drawBoard() {
       var x2 = v2.x * HEX_SIZE + offsetX;
       var y2 = v2.y * HEX_SIZE + offsetY;
 
+      var roadColor = gameState.players[owner].color;
+
+      // Shadow/glow behind road
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
-      ctx.strokeStyle = gameState.players[owner].color;
-      ctx.lineWidth = 4;
+      ctx.strokeStyle = "rgba(0,0,0,0.5)";
+      ctx.lineWidth = 9;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      // Road itself
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.strokeStyle = roadColor;
+      ctx.lineWidth = 6;
+      ctx.lineCap = "round";
       ctx.stroke();
     }
   }
@@ -379,23 +603,9 @@ function drawBoard() {
       var color = gameState.players[owner.player].color;
 
       if (owner.type === "city") {
-        // Draw city as larger square
-        var cs = HEX_SIZE * 0.18;
-        ctx.fillStyle = color;
-        ctx.fillRect(vx - cs, vy - cs, cs * 2, cs * 2);
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(vx - cs, vy - cs, cs * 2, cs * 2);
+        drawCity(vx, vy, color);
       } else {
-        // Draw settlement as circle
-        var sr = HEX_SIZE * 0.12;
-        ctx.beginPath();
-        ctx.arc(vx, vy, sr, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
+        drawSettlement(vx, vy, color);
       }
     }
   }
@@ -408,26 +618,31 @@ function renderPlayers() {
     return;
   }
   var html = "";
+  var currentPlayer = gameState.currentPlayer;
   for (var i = 0; i < gameState.players.length; i++) {
     var p = gameState.players[i];
     var res = p.resources || {};
-    html += '<div class="player-card" style="border-left-color:' + p.color + '">';
+    var isCurrent = (currentPlayer !== undefined && currentPlayer !== null && currentPlayer === i);
+    html += '<div class="player-card' + (isCurrent ? ' current-player' : '') + '" style="border-left-color:' + p.color + '">';
+    if (isCurrent) {
+      html += '<div class="current-turn-label">Current Turn</div>';
+    }
     html += '<span class="player-vp">' + p.victoryPoints + ' VP</span>';
     html += '<div class="player-name" style="color:' + p.color + '">' + escHtml(p.name) + '</div>';
     if (p.hasLongestRoad) {
       html += '<span class="longest-road">LONGEST ROAD (' + p.roadLength + ')</span>';
     }
     html += '<div class="player-resources">';
-    html += '<span class="res-badge res-wood">W:' + (res.wood || 0) + '</span>';
-    html += '<span class="res-badge res-brick">B:' + (res.brick || 0) + '</span>';
-    html += '<span class="res-badge res-sheep">S:' + (res.sheep || 0) + '</span>';
-    html += '<span class="res-badge res-wheat">Wh:' + (res.wheat || 0) + '</span>';
-    html += '<span class="res-badge res-ore">O:' + (res.ore || 0) + '</span>';
+    html += '<span class="res-badge res-wood"><span class="res-icon">\u{1FAB5}</span>' + (res.wood || 0) + '</span>';
+    html += '<span class="res-badge res-brick"><span class="res-icon">\u{1F9F1}</span>' + (res.brick || 0) + '</span>';
+    html += '<span class="res-badge res-sheep"><span class="res-icon">\u{1F411}</span>' + (res.sheep || 0) + '</span>';
+    html += '<span class="res-badge res-wheat"><span class="res-icon">\u{1F33E}</span>' + (res.wheat || 0) + '</span>';
+    html += '<span class="res-badge res-ore"><span class="res-icon">\u26CF\uFE0F</span>' + (res.ore || 0) + '</span>';
     html += '</div>';
     html += '<div class="player-buildings">';
-    html += 'Roads: ' + (p.roads ? p.roads.length : 0);
-    html += ' | Settlements: ' + (p.settlements ? p.settlements.length : 0);
-    html += ' | Cities: ' + (p.cities ? p.cities.length : 0);
+    html += '<span class="building-stat"><span class="building-icon">\u2014</span>' + (p.roads ? p.roads.length : 0) + '</span>';
+    html += '<span class="building-stat"><span class="building-icon">\u{1F3E0}</span>' + (p.settlements ? p.settlements.length : 0) + '</span>';
+    html += '<span class="building-stat"><span class="building-icon">\u{1F3F0}</span>' + (p.cities ? p.cities.length : 0) + '</span>';
     html += '</div></div>';
   }
   el.innerHTML = html;
@@ -439,10 +654,25 @@ function renderLog() {
     el.innerHTML = '<p style="color:#666">No log entries</p>';
     return;
   }
+  // Build a player color map
+  var playerColors = {};
+  if (gameState.players) {
+    for (var p = 0; p < gameState.players.length; p++) {
+      playerColors[gameState.players[p].name] = gameState.players[p].color;
+    }
+  }
   var html = "";
   for (var i = gameState.log.length - 1; i >= 0; i--) {
     var entry = gameState.log[i];
-    html += '<div class="log-entry"><span class="turn-num">T' + entry.turn + '</span> ' + escHtml(entry.msg) + '</div>';
+    var msg = escHtml(entry.msg);
+    // Color-code player names in log
+    for (var name in playerColors) {
+      var escaped = escHtml(name);
+      if (msg.indexOf(escaped) !== -1) {
+        msg = msg.split(escaped).join('<span class="log-player" style="color:' + playerColors[name] + '">' + escaped + '</span>');
+      }
+    }
+    html += '<div class="log-entry"><span class="turn-num">T' + entry.turn + '</span> ' + msg + '</div>';
   }
   el.innerHTML = html;
 }
@@ -496,6 +726,14 @@ function showWinner(name, info) {
   setTimeout(function() { banner.style.display = "none"; }, 4000);
 }
 
+function pulseDice() {
+  var diceEl = document.getElementById("dice");
+  diceEl.classList.remove("pulse");
+  // Force reflow to restart animation
+  void diceEl.offsetWidth;
+  diceEl.classList.add("pulse");
+}
+
 function connect() {
   var proto = location.protocol === "https:" ? "wss:" : "ws:";
   ws = new WebSocket(proto + "//" + location.host);
@@ -518,9 +756,14 @@ function connect() {
     try { data = JSON.parse(ev.data); } catch(e) { return; }
 
     if (data.type === "state" && data.game) {
+      var newDice = data.game.diceRoll;
       gameState = data.game;
       document.getElementById("status").textContent = "Turn " + gameState.turn + " | " + gameState.phase;
       document.getElementById("dice").textContent = gameState.diceRoll || "--";
+      if (newDice && newDice !== lastDiceRoll) {
+        pulseDice();
+      }
+      lastDiceRoll = newDice;
       drawBoard();
       renderPlayers();
       renderLog();
