@@ -6,6 +6,6 @@ services:
     volumes:
       - ./data:/app/data
     environment:
-      - BOT_UPLOAD_PASSWORD=${BOT_UPLOAD_PASSWORD:-changeme}
+      - BOT_UPLOAD_PASSWORD=${BOT_UPLOAD_PASSWORD}
     restart: unless-stopped
     mem_limit: 128m

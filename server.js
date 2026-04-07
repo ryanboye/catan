@@ -16,7 +16,8 @@ var MAX_PLAYERS = 4;
 var TICK_MS = 1000;
 var GAME_DELAY_MS = 5000;
 var VP_TO_WIN = 10;
-var UPLOAD_PASSWORD = process.env.BOT_UPLOAD_PASSWORD || "changeme";
+var UPLOAD_PASSWORD = process.env.BOT_UPLOAD_PASSWORD;
+if (!UPLOAD_PASSWORD) { console.error("BOT_UPLOAD_PASSWORD env var required"); process.exit(1); }
 var DB_PATH = path.join(__dirname, "data", "catan.db");
 var BOTS_DIR = path.join(__dirname, "data", "bots");
 var BOTS_VERSIONS_DIR = path.join(__dirname, "data", "bots_versions");
